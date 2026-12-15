@@ -42,6 +42,19 @@ docker compose ps
 
 Topics: `upi.transactions` (3 partitions) and `upi.alerts` (1 partition).
 
+### Running the generator
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r generator/requirements.txt   # Linux/WSL: .venv/bin/python
+.venv/Scripts/python generator/producer.py                # sends to upi.transactions until Ctrl+C
+.venv/Scripts/python generator/producer.py --dry-run -n 20  # print JSON, no Kafka
+```
+
+About 1.5% of messages are planted fraud (`burst`, `spike`, `impossible_travel`),
+labelled by `is_fraud_injected` and `fraud_type`. These are the answer key for
+scoring the detector, which must never read them. `--help` lists all options.
+
 ### Running the Spark job
 
 **Option A, in the compose Spark cluster:**
