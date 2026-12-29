@@ -1,0 +1,6 @@
+# Python packages for the Spark job (driver and executors). PySpark itself comes
+# with Spark; for a local install use: pip install pyspark==3.5.3
+pandas==2.2.3
+pyarrow==17.0.0
+numpy==1.26.4
+psycopg2-binary==2.9.10
