@@ -92,36 +92,76 @@ services:
       timeout: 5s
       retries: 10
 
-  # Spark standalone cluster. Optional: start it with `--profile spark`,
-  # or skip it and run PySpark locally inside WSL2 instead.
-  spark-master:
-    image: apache/spark:3.5.3-python3
-    container_name: spark-master
+  # The fraud detector (streaming/fraud_detector.py) in Spark local mode: one
+  # container, the lightest way to run it. Start with `--profile spark`.
+  detector:
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    image: upi-fraud-spark:3.5.3
+    container_name: detector
     profiles: ["spark"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master=local[4]
+      - --conf=spark.log.level=WARN
+      - --driver-memory=1g
+      - /opt/app/streaming/fraud_detector.py
+    environment: &spark-env
+      KAFKA_BOOTSTRAP: redpanda:9092
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-upi_fraud}
+      POSTGRES_USER: ${POSTGRES_USER:-upi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-upi_local_only}
+      CHECKPOINT_DIR: /checkpoints
+    ports:
+      - "4040:4040"   # Spark UI, including the Structured Streaming tab
+    volumes: &spark-volumes
+      - ./:/opt/app
+      - spark-checkpoints:/checkpoints
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Spark standalone cluster, for running the same job with spark-submit
+  # --master spark://spark-master:7077. Optional: `--profile cluster`.
+  # Checkpoints must be on storage that the driver and executors share:
+  # here, the spark-checkpoints volume is mounted on both.
+  spark-master:
+    image: upi-fraud-spark:3.5.3
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    container_name: spark-master
+    profiles: ["cluster"]
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
     environment:
+      <<: *spark-env
       SPARK_MASTER_HOST: spark-master
     ports:
       - "7077:7077"   # cluster
       - "8090:8080"   # master UI (8080 is taken by the console)
-    volumes:
-      - ./streaming:/opt/app/streaming
+    volumes: *spark-volumes
 
   spark-worker:
-    image: apache/spark:3.5.3-python3
+    image: upi-fraud-spark:3.5.3
     container_name: spark-worker
-    profiles: ["spark"]
+    profiles: ["cluster"]
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
     environment:
+      <<: *spark-env
       SPARK_WORKER_CORES: "2"
       SPARK_WORKER_MEMORY: 2g
     ports:
       - "8091:8081"   # worker UI
     depends_on:
       - spark-master
-    volumes:
-      - ./streaming:/opt/app/streaming
+    volumes: *spark-volumes
 
 volumes:
   redpanda-data:
   postgres-data:
+  spark-checkpoints:
