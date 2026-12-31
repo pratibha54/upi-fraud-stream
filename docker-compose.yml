@@ -122,6 +122,41 @@ services:
     volumes:
       - ./streaming:/opt/app/streaming
 
+  # Fraud detector: one Spark container in local mode (lighter than the
+  # master + worker above). Start: docker compose --profile detector up -d --build
+  fraud-detector:
+    build: ./streaming
+    image: upi-fraud-detector
+    container_name: fraud-detector
+    profiles: ["detector"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master=local[2]
+      - --driver-memory=1g
+      - /opt/app/streaming/fraud_detector.py
+    environment:
+      TZ: UTC
+      KAFKA_BOOTSTRAP: redpanda:9092
+      KAFKA_TOPIC: upi.transactions
+      ALERTS_TOPIC: upi.alerts
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-upi_fraud}
+      POSTGRES_USER: ${POSTGRES_USER:-upi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-upi_local_only}
+    volumes:
+      - ./streaming:/opt/app/streaming:ro
+      - spark-checkpoints:/opt/app/checkpoints   # survives restarts and rebuilds
+    ports:
+      - "4040:4040"   # Spark UI (Structured Streaming tab)
+    mem_limit: 1600m
+    restart: on-failure
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
 volumes:
   redpanda-data:
   postgres-data:
+  spark-checkpoints:

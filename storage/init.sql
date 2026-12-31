@@ -23,17 +23,34 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS idx_transactions_user_time
     ON transactions (user_id, event_time);
 
+-- Running average spend per user, kept up to date by the Spark job and
+-- joined to each payment for the amount-spike rule.
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id     TEXT PRIMARY KEY,
+    txn_count   BIGINT         NOT NULL,
+    avg_amount  NUMERIC(14, 4) NOT NULL,
+    updated_at  TIMESTAMPTZ    NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
     alert_id      BIGSERIAL PRIMARY KEY,
-    txn_id        TEXT        REFERENCES transactions (txn_id),
+    -- Same alert, same key, so a replayed Spark batch can't insert it twice:
+    -- spike:<txn_id>, travel:<txn_id>, velocity:<user_id>:<window_start>
+    alert_key     TEXT        NOT NULL UNIQUE,
+    rule          TEXT        NOT NULL CHECK (rule IN ('VELOCITY', 'AMOUNT_SPIKE', 'IMPOSSIBLE_TRAVEL')),
     user_id       TEXT        NOT NULL,
-    rule          TEXT        NOT NULL,          -- e.g. BURST, SPIKE, IMPOSSIBLE_TRAVEL
+    -- No foreign key: the travel and velocity queries can write an alert
+    -- before the transactions query has stored that payment.
+    txn_id        TEXT,                          -- NULL for velocity (whole window)
+    risk_score    SMALLINT    NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
     severity      TEXT        NOT NULL CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH')),
     details       JSONB,
     window_start  TIMESTAMPTZ,
     window_end    TIMESTAMPTZ,
+    published     BOOLEAN     NOT NULL DEFAULT false,  -- sent to Kafka upi.alerts yet?
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_user    ON alerts (user_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_unpublished ON alerts (alert_id) WHERE NOT published;
