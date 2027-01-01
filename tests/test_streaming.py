@@ -97,3 +97,18 @@ def test_restart_from_checkpoint_does_not_reprocess(spark, tmp_path):
     second = _run_collect(travel_alerts(_stream(spark, src)), "append", cp)
     # a and b are not read again; c is checked against Mumbai, the state from run 1
     assert [(r.txn_id, json.loads(r.details)["from_city"]) for r in second] == [("c", "Mumbai")]
+
+
+def test_profiles_are_rebuilt_by_payment_time_too(make_txns, monkeypatch):
+    """Catching up on a backlog: an hour of payments can pass within one real minute."""
+    from conftest import txn
+    from streaming import fraud_detector as fd
+    rebuilt = []
+    monkeypatch.setattr(fd.prof, "refresh", lambda: rebuilt.append(1) or 0)
+    monkeypatch.setattr(fd.prof, "load", lambda users: [])
+    profiles = fd.Profiles(make_txns([txn("x")]).sparkSession)
+    counts = []
+    for seconds in (0, 30, 3600, 3630):
+        profiles.for_batch(make_txns([txn("t", seconds=seconds)]))
+        counts.append(len(rebuilt))
+    assert counts == [1, 1, 2, 2]

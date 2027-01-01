@@ -168,20 +168,24 @@ PROFILE_SCHEMA = T.StructType([
 
 
 class Profiles:
-    """user_profiles is rebuilt inside Postgres every PROFILE_REFRESH_S seconds. Each
+    """user_profiles is rebuilt inside Postgres every PROFILE_REFRESH_S seconds, by the
+    clock or by payment time, whichever passes first. When catching up on a backlog,
+    hours of payments go by in seconds, and old profiles would miss spikes. Each
     micro-batch loads only the profiles of its own users, so memory does not grow with
     the total number of users."""
 
     def __init__(self, spark: SparkSession):
-        self.spark, self.refreshed_at = spark, 0.0
+        self.spark, self.refreshed_at, self.newest = spark, 0.0, None
 
     def for_batch(self, batch: DataFrame) -> DataFrame:
-        if time.time() - self.refreshed_at > PROFILE_REFRESH_S:
+        newest = batch.agg(F.max("event_time")).first()[0]
+        if (self.newest is None or time.time() - self.refreshed_at > PROFILE_REFRESH_S
+                or (newest - self.newest).total_seconds() > PROFILE_REFRESH_S):
             try:
                 log(f"user_profiles rebuilt: {prof.refresh()} users have enough history for AMOUNT_SPIKE")
             except Exception as exc:     # keep the old profiles rather than stop the stream
                 log(f"profile refresh failed: {exc}")
-            self.refreshed_at = time.time()
+            self.refreshed_at, self.newest = time.time(), newest
         users = [r.user_id for r in batch.select("user_id").distinct().collect()]
         return self.spark.createDataFrame(prof.load(users), PROFILE_SCHEMA)
 
