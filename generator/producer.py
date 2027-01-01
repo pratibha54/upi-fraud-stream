@@ -290,11 +290,13 @@ def main(argv=None) -> None:
         print(f"sending to {args.topic} at {args.bootstrap} (Ctrl+C to stop)",
               file=sys.stderr)
 
-    clock = time.time() - 60 * args.backfill_minutes
+    # Simulated time while sending past traffic; None once live, and it stays None.
+    clock = time.time() - 60 * args.backfill_minutes if args.backfill_minutes else None
     try:
         while args.count == 0 or gen.sent < args.count:
-            backfilling = clock < time.time()
-            txn = gen.next_transaction(clock if backfilling else time.time())
+            if clock is not None and clock >= time.time():
+                clock = None
+            txn = gen.next_transaction(time.time() if clock is None else clock)
             if producer:
                 producer.send(args.topic,
                               key=txn["user_id"].encode("utf-8"),
@@ -305,10 +307,10 @@ def main(argv=None) -> None:
             if gen.sent % 100 == 0:
                 print(gen.stats(), file=sys.stderr)
             delay = random.uniform(args.min_delay, args.max_delay)
-            if backfilling:
-                clock += delay
-            else:
+            if clock is None:
                 time.sleep(delay)
+            else:
+                clock += delay
     except KeyboardInterrupt:
         pass
     finally:

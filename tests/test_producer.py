@@ -3,6 +3,8 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "generator"))
 
 from producer import FAR_KM, TransactionGenerator, distance_km  # noqa: E402
@@ -91,3 +93,25 @@ def test_backfill_sends_past_payments_without_waiting(capsys):
     age = [(datetime.now(timezone.utc) - t).total_seconds() for t in times]
     assert len(times) == 50 and times == sorted(times)
     assert 3500 < min(age) and max(age) < 3700
+
+
+@pytest.mark.parametrize("backfill, past", [(0, 0), (1, 120)])
+def test_live_payments_are_paced(monkeypatch, capsys, backfill, past):
+    """Every live payment is followed by a wait, also after a backfill."""
+    from generator import producer
+
+    class Clock:
+        now, sleeps = 1_800_000_000.0, 0
+
+        def time(self):
+            self.now += 0.0001          # running the code takes a little time too
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+            self.sleeps += 1
+    clock = Clock()
+    monkeypatch.setattr(producer, "time", clock)
+    producer.main(["--dry-run", "-n", "220", "--users", "20", "--min-delay", "0.5", "--max-delay", "0.5",
+                   "--backfill-minutes", str(backfill)])
+    assert abs(clock.sleeps - (220 - past)) <= 2
