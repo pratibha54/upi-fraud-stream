@@ -21,9 +21,10 @@ GREY = "#808080"      # readable on Streamlit's light and dark backgrounds
 PERIODS = {"Last 15 minutes": 15, "Last hour": 60, "Last 24 hours": 24 * 60,
            "All time": 60 * 24 * 365}
 RULE_NAMES = {"VELOCITY": "Velocity", "AMOUNT_SPIKE": "Amount spike",
-              "IMPOSSIBLE_TRAVEL": "Impossible travel"}
+              "IMPOSSIBLE_TRAVEL": "Impossible travel", "ML_ANOMALY": "ML model"}
 SEVERITY = {"HIGH": "🔴 High", "MEDIUM": "🟠 Medium", "LOW": "🟡 Low"}
-CAUGHT_AS = {"VELOCITY": "bursts", "AMOUNT_SPIKE": "spikes", "IMPOSSIBLE_TRAVEL": "far-away payments"}
+CAUGHT_AS = {"VELOCITY": "bursts", "AMOUNT_SPIKE": "spikes", "IMPOSSIBLE_TRAVEL": "far-away payments",
+             "ML_ANOMALY": "cases of any kind"}
 
 
 def pct(x) -> str:
@@ -92,6 +93,7 @@ def status(age) -> None:
 def quality_panel(q: dict) -> None:
     o = q["overall"]
     st.subheader("How good are the alerts?")
+    st.caption("These four numbers cover the three rules. The ML model has its own row in the table.")
     c = st.columns(4)
     c[0].metric("Precision", pct(o["precision"]),
                 help="Of everything flagged, how much was really planted fraud?")

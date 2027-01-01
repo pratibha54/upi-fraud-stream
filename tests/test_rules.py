@@ -8,7 +8,8 @@ pytest.importorskip("pyspark")
 
 from conftest import T0, txn  # noqa: E402
 from streaming.rules import (ALERT_COLUMNS, collapse_velocity, detect_travel,  # noqa: E402
-                             parse_transactions, spike_alerts, velocity_alerts)
+                             parse_transactions, spike_alerts, travel_to_alerts,
+                             velocity_alerts)
 
 
 # ---------------------------------------------------------------- parsing
@@ -44,6 +45,10 @@ class TestVelocity:
     def test_counts_per_user_not_globally(self, make_txns):
         rows = [txn(f"a{i}", user_id="A", seconds=i * 5) for i in range(3)] + \
                [txn(f"b{i}", user_id="B", seconds=i * 5) for i in range(3)]
+        assert velocity_alerts(make_txns(rows)).count() == 0
+
+    def test_does_not_read_the_answer_key(self, make_txns):
+        rows = [txn(f"t{i}", seconds=i, is_fraud_injected=True, fraud_type="burst") for i in range(5)]
         assert velocity_alerts(make_txns(rows)).count() == 0
 
     def test_alert_shape(self, make_txns):
@@ -87,6 +92,10 @@ class TestAmountSpike:
         assert set(hits) == {"big"}
         assert json.loads(hits["big"].details)["ratio"] == pytest.approx(52.0)
         assert hits["big"].rule == "AMOUNT_SPIKE" and hits["big"].severity == "HIGH"
+
+    def test_exactly_ten_times_is_not_enough(self, make_txns, profiles):
+        df = make_txns([txn("at", amount=5000), txn("over", amount=5000.01)])
+        assert [r.txn_id for r in spike_alerts(df, profiles).collect()] == ["over"]
 
     def test_uses_each_users_own_profile(self, make_txns, profiles):
         df = make_txns([txn("u1", user_id="U1", amount=8000), txn("u2", user_id="U2", amount=8000)])
@@ -153,3 +162,18 @@ class TestImpossibleTravel:
     def test_unknown_city_is_skipped(self):
         alerts, state = detect_travel([ev("a", 0, "Mumbai"), ev("b", 1, "Atlantis")], None)
         assert alerts == [] and state["city"] == "Mumbai"
+
+    def test_same_instant_in_two_cities_alerts(self):
+        alerts, _ = detect_travel([ev("a", 0, "Mumbai"), ev("b", 0, "Delhi")], None)
+        assert [a["txn_id"] for a in alerts] == ["b"]        # and no division by zero
+
+    def test_alert_shape(self, spark):
+        raw = spark.createDataFrame(
+            [("b", "U1", "Delhi", T0, "Mumbai", 1150.0, 5.0, 13800.0, 1.0)],
+            "txn_id string, user_id string, city string, event_time timestamp, from_city string,"
+            " km double, minutes double, speed_kmh double, risk_score double")
+        a = travel_to_alerts(raw)
+        assert a.columns == ALERT_COLUMNS
+        row = a.first()
+        assert (row.alert_key, row.severity) == ("IMPOSSIBLE_TRAVEL:b", "HIGH")
+        assert json.loads(row.details)["to_city"] == "Delhi"

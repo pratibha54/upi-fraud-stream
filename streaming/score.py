@@ -5,6 +5,7 @@
 
 Each rule is scored against the fraud pattern it is meant to catch:
   VELOCITY ~ burst, AMOUNT_SPIKE ~ spike, IMPOSSIBLE_TRAVEL ~ impossible_travel.
+ML_ANOMALY, the Isolation Forest, is scored against all three.
 
 precision  share of the rule's alerts that point at planted fraud (any type).
            A VELOCITY alert counts if its window holds a fraud payment by that user.
@@ -47,14 +48,15 @@ prec AS (
            round((percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_s))::numeric, 1) AS p95_latency_s
     FROM judged GROUP BY rule
 ),
--- recall: was each planted case caught by its own rule?
-cases AS (
-    SELECT 'VELOCITY' AS rule, user_id, bool_or(caught) AS caught FROM (
+-- recall: was each planted case caught by its own rule, and by the model?
+planted AS (
+    SELECT 'VELOCITY' AS rule, user_id, bool_or(caught) AS caught, bool_or(by_model) AS by_model FROM (
         SELECT t.user_id, t.event_time,
                -- payments of one burst are seconds apart; a new burst starts after a 5-min gap
                sum(gap::int) OVER (PARTITION BY t.user_id ORDER BY t.event_time) AS burst_no,
                EXISTS (SELECT 1 FROM a WHERE a.rule = 'VELOCITY' AND a.user_id = t.user_id
-                         AND t.event_time >= a.window_start AND t.event_time < a.window_end) AS caught
+                         AND t.event_time >= a.window_start AND t.event_time < a.window_end) AS caught,
+               EXISTS (SELECT 1 FROM a WHERE a.rule = 'ML_ANOMALY' AND a.txn_id = t.txn_id) AS by_model
         FROM (SELECT *, coalesce(event_time - lag(event_time) OVER (PARTITION BY user_id
                                  ORDER BY event_time) > interval '5 minutes', true) AS gap
               FROM t WHERE fraud_type = 'burst') t
@@ -64,15 +66,21 @@ cases AS (
            t.user_id,
            EXISTS (SELECT 1 FROM a WHERE a.txn_id = t.txn_id
                      AND a.rule = CASE t.fraud_type WHEN 'spike' THEN 'AMOUNT_SPIKE'
-                                                    ELSE 'IMPOSSIBLE_TRAVEL' END)
+                                                    ELSE 'IMPOSSIBLE_TRAVEL' END),
+           EXISTS (SELECT 1 FROM a WHERE a.txn_id = t.txn_id AND a.rule = 'ML_ANOMALY')
     FROM t WHERE t.fraud_type IN ('spike', 'impossible_travel')
+),
+cases AS (
+    SELECT rule, caught FROM planted
+    UNION ALL
+    SELECT 'ML_ANOMALY', by_model FROM planted
 ),
 rec AS (
     SELECT rule, count(*) AS cases, sum(caught::int) AS caught FROM cases GROUP BY rule
 )
 SELECT r.rule, coalesce(p.alerts, 0), coalesce(p.true_alerts, 0), coalesce(c.cases, 0),
        coalesce(c.caught, 0), p.avg_latency_s, p.p95_latency_s
-FROM (VALUES ('VELOCITY'), ('AMOUNT_SPIKE'), ('IMPOSSIBLE_TRAVEL')) r(rule)
+FROM (VALUES ('VELOCITY'), ('AMOUNT_SPIKE'), ('IMPOSSIBLE_TRAVEL'), ('ML_ANOMALY')) r(rule)
 LEFT JOIN prec p USING (rule) LEFT JOIN rec c USING (rule)
 """
 

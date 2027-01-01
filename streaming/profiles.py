@@ -2,7 +2,7 @@
 
 The detector calls refresh() about once a minute. It rebuilds user_profiles from
 the last 30 days of `transactions`, skipping every transaction that already raised
-an alert, so caught fraud does not make the next fraud look normal. It never reads
+a rule alert, so caught fraud does not make the next fraud look normal. It never reads
 the answer-key columns.
 
 Run it by hand:  python -m streaming.profiles
@@ -29,7 +29,7 @@ SELECT t.user_id,
        now()
 FROM transactions t
 WHERE t.event_time > now() - interval '30 days'
-  AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.txn_id = t.txn_id)
+  AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.txn_id = t.txn_id AND a.rule <> 'ML_ANOMALY')
 GROUP BY t.user_id
 ON CONFLICT (user_id) DO UPDATE SET
     txn_count     = EXCLUDED.txn_count,
@@ -39,7 +39,10 @@ ON CONFLICT (user_id) DO UPDATE SET
     updated_at    = EXCLUDED.updated_at
 """
 
-SELECT_SQL = "SELECT user_id, txn_count, avg_amount, median_amount, max_amount FROM user_profiles"
+SELECT_SQL = """
+SELECT user_id, txn_count, avg_amount, median_amount, max_amount FROM user_profiles
+WHERE user_id = ANY(%s)
+"""
 
 
 def connect():
@@ -47,19 +50,28 @@ def connect():
     return psycopg2.connect(**PG)
 
 
-def refresh() -> list:
-    """Rebuild user_profiles and return its rows as tuples."""
+def refresh() -> int:
+    """Rebuild user_profiles. Returns how many users have 5+ payments, enough for AMOUNT_SPIKE."""
     conn = connect()
     try:
         with conn, conn.cursor() as cur:
             cur.execute(REFRESH_SQL)
-            cur.execute(SELECT_SQL)
+            cur.execute("SELECT count(*) FROM user_profiles WHERE txn_count >= 5")
+            return cur.fetchone()[0]
+    finally:
+        conn.close()
+
+
+def load(user_ids: list) -> list:
+    """The profiles of these users, as tuples."""
+    conn = connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(SELECT_SQL, (user_ids,))
             return [(u, int(n), float(a), float(m), float(x)) for u, n, a, m, x in cur.fetchall()]
     finally:
         conn.close()
 
 
 if __name__ == "__main__":
-    rows = refresh()
-    ready = sum(1 for r in rows if r[1] >= 5)
-    print(f"user_profiles: {len(rows)} users, {ready} with 5+ payments (enough for AMOUNT_SPIKE)")
+    print(f"user_profiles: {refresh()} users with 5+ payments (enough for AMOUNT_SPIKE)")
