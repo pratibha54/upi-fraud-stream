@@ -16,7 +16,7 @@ generator/ -> Kafka topic upi.transactions -> streaming/ (PySpark) -> Postgres (
 | `generator/` | Python producer that simulates UPI transactions (normal and fraudulent) |
 | `streaming/` | PySpark Structured Streaming job (`fraud_detector.py`), the rules (`rules.py`), user profiles, scoring |
 | `storage/` | Postgres schema (`init.sql`: `transactions`, `user_profiles`, `alerts`) |
-| `dashboard/` | Dashboard over the Postgres tables |
+| `dashboard/` | Streamlit dashboard (`app.py`) and its Postgres queries (`queries.py`) |
 | `tests/` | Unit tests |
 
 ## Local stack
@@ -31,6 +31,7 @@ source), so it runs unchanged against Apache Kafka.
 | Kafka API (from containers) | `redpanda:9092` |
 | Redpanda Console | http://localhost:8080 |
 | Postgres | `localhost:5432`, db `upi_fraud` |
+| Dashboard (`--profile dashboard`) | http://localhost:8501 |
 | Spark UI (detector) | http://localhost:4040 |
 | Spark master UI (`--profile cluster`) | http://localhost:8090 |
 
@@ -119,6 +120,19 @@ Settings come from environment variables: `KAFKA_BOOTSTRAP`, `POSTGRES_HOST`,
 `CHECKPOINT_DIR`, `STARTING_OFFSETS` (first run only, default `latest`),
 `WATERMARK`, `TRIGGER_SECONDS`.
 
+### Dashboard
+
+```bash
+docker compose --profile dashboard up -d --build    # http://localhost:8501
+```
+
+It refreshes every few seconds and shows transactions per second, alerts by rule
+and by city, a feed of the latest alerts, and precision, recall and latency
+measured against the planted fraud. A city is where the triggering payment was
+made. The quality numbers use the same query as `streaming.score` below: each
+rule is scored on the fraud pattern it is meant to catch, and a burst of payments
+counts as one case.
+
 ### Scoring the detector
 
 ```bash
@@ -132,6 +146,7 @@ fraud pattern, and the average and p95 latency from payment to alert.
 
 ```bash
 docker compose --profile spark run --rm --no-deps detector python3 -m pytest
+docker compose exec dashboard python -m pytest tests/test_dashboard.py   # needs Postgres running
 ```
 
 The rule tests use small hand-made DataFrames. The streaming tests use a file

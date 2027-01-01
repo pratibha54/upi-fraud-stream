@@ -126,6 +126,28 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Live dashboard (dashboard/app.py): http://localhost:8501. Start with `--profile dashboard`.
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/dashboard.Dockerfile
+    image: upi-fraud-dashboard
+    container_name: dashboard
+    profiles: ["dashboard"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-upi_fraud}
+      POSTGRES_USER: ${POSTGRES_USER:-upi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-upi_local_only}
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./:/opt/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   # Spark standalone cluster, for running the same job with spark-submit
   # --master spark://spark-master:7077. Optional: `--profile cluster`.
   # Checkpoints must be on storage that the driver and executors share:

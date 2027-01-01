@@ -22,10 +22,12 @@ import argparse
 from streaming.profiles import connect
 
 SQL = """
-WITH t AS (
+-- NOT MATERIALIZED lets the per-alert lookups use the tables' indexes. Without it,
+-- each one scans every transaction, which takes minutes on a day of data.
+WITH t AS NOT MATERIALIZED (
     SELECT * FROM transactions WHERE event_time > now() - make_interval(mins => %(minutes)s)
 ),
-a AS (
+a AS NOT MATERIALIZED (
     SELECT a.* FROM alerts a WHERE a.event_time > now() - make_interval(mins => %(minutes)s)
 ),
 -- precision: is each alert about planted fraud?
