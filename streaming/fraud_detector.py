@@ -8,6 +8,9 @@ Three streaming queries read the upi.transactions topic, each with its own check
   travel        Rule 3 IMPOSSIBLE_TRAVEL: each user's last city and time kept in
                 state (applyInPandasWithState)
 
+If ml/train.py has saved a model, the transactions query also scores each payment
+with it and raises ML_ANOMALY alerts. Without a model, the three rules run alone.
+
 Every alert goes to the Postgres `alerts` table and the upi.alerts Kafka topic.
 
 Watermark: Spark tracks the latest event time it has seen. Events up to WATERMARK
@@ -33,6 +36,7 @@ from datetime import datetime, timezone
 
 from pyspark.sql import DataFrame, SparkSession, functions as F, types as T
 
+from ml import model as ml
 from streaming import profiles as prof
 from streaming.rules import (ALERT_COLUMNS, collapse_velocity, parse_transactions,
                              spike_alerts, travel_alerts, velocity_alerts)
@@ -111,10 +115,14 @@ def _iso(dt):
 
 
 def write_alerts(spark: SparkSession, alerts: DataFrame, source: str, batch_id: int) -> None:
-    """Alerts -> Postgres (idempotent upsert), then -> Kafka. Alerts are few, so they
-    are collected and written from the driver in one transaction."""
+    """Alerts are few, so they are collected and written from the driver."""
+    write_alert_rows(spark, [r.asDict() for r in alerts.select(*ALERT_COLUMNS).collect()],
+                     source, batch_id)
+
+
+def write_alert_rows(spark: SparkSession, rows: list, source: str, batch_id: int) -> None:
+    """Alerts -> Postgres (idempotent upsert, one transaction), then -> Kafka."""
     from psycopg2.extras import execute_values
-    rows = [r.asDict() for r in alerts.select(*ALERT_COLUMNS).collect()]
     if not rows:
         return
     rows = list({r["alert_key"]: r for r in rows}.values())    # a resent message gives a repeat
@@ -160,27 +168,22 @@ PROFILE_SCHEMA = T.StructType([
 
 
 class Profiles:
-    """user_profiles as a cached DataFrame, rebuilt every PROFILE_REFRESH_S seconds."""
+    """user_profiles is rebuilt inside Postgres every PROFILE_REFRESH_S seconds. Each
+    micro-batch loads only the profiles of its own users, so memory does not grow with
+    the total number of users."""
 
     def __init__(self, spark: SparkSession):
-        self.spark, self.df, self.loaded_at = spark, None, 0.0
+        self.spark, self.refreshed_at = spark, 0.0
 
-    def get(self) -> DataFrame:
-        if self.df is None or time.time() - self.loaded_at > PROFILE_REFRESH_S:
+    def for_batch(self, batch: DataFrame) -> DataFrame:
+        if time.time() - self.refreshed_at > PROFILE_REFRESH_S:
             try:
-                rows = prof.refresh()
+                log(f"user_profiles rebuilt: {prof.refresh()} users have enough history for AMOUNT_SPIKE")
             except Exception as exc:     # keep the old profiles rather than stop the stream
                 log(f"profile refresh failed: {exc}")
-                rows = None
-            if rows is not None or self.df is None:
-                fresh = self.spark.createDataFrame(rows or [], PROFILE_SCHEMA).cache()
-                ready = fresh.where(F.col("txn_count") >= 5).count()
-                if self.df is not None:
-                    self.df.unpersist()
-                self.df = fresh
-                log(f"user_profiles reloaded: {ready} users have enough history for AMOUNT_SPIKE")
-            self.loaded_at = time.time()
-        return self.df
+            self.refreshed_at = time.time()
+        users = [r.user_id for r in batch.select("user_id").distinct().collect()]
+        return self.spark.createDataFrame(prof.load(users), PROFILE_SCHEMA)
 
 
 # ---- the job -----------------------------------------------------------------
@@ -210,9 +213,34 @@ def ship_package(spark: SparkSession) -> None:
     spark.sparkContext.addPyFile(path)
 
 
+def load_model():
+    model = ml.load()
+    if model is None:
+        log("no trained model: running the three rules only")
+        return None
+    conn = prof.connect()
+    try:
+        ml.allow_rule(conn)
+    finally:
+        conn.close()
+    log(f"model loaded from {ml.MODEL_PATH}: ML_ANOMALY alerts are on")
+    return model
+
+
+def model_alerts(model, batch: DataFrame) -> list:
+    """The batch's rows are already in Postgres, next to the history the model needs."""
+    ids = [r.txn_id for r in batch.select("txn_id").collect()]
+    conn = prof.connect()
+    try:
+        return ml.score_batch(model, conn, ids)
+    finally:
+        conn.close()
+
+
 def main() -> None:
     spark = build_spark()
     profiles = Profiles(spark)
+    model = load_model()
 
     def source() -> DataFrame:
         raw = (spark.readStream.format("kafka")
@@ -229,7 +257,9 @@ def main() -> None:
             if batch.isEmpty():
                 return
             batch.foreachPartition(write_txn_partition)     # rows first, then their alerts
-            write_alerts(spark, spike_alerts(batch, profiles.get()), "transactions", batch_id)
+            write_alerts(spark, spike_alerts(batch, profiles.for_batch(batch)), "transactions", batch_id)
+            if model is not None:
+                write_alert_rows(spark, model_alerts(model, batch), "model", batch_id)
         finally:
             batch.unpersist()
 

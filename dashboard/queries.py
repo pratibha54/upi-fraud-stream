@@ -51,7 +51,7 @@ ORDER BY a.created_at DESC, a.alert_id DESC LIMIT %(limit)s
 
 BY_RULE_SQL = """
 SELECT r.rule, count(a.alert_id) AS alerts
-FROM (VALUES ('VELOCITY'), ('AMOUNT_SPIKE'), ('IMPOSSIBLE_TRAVEL')) r(rule)
+FROM (VALUES ('VELOCITY'), ('AMOUNT_SPIKE'), ('IMPOSSIBLE_TRAVEL'), ('ML_ANOMALY')) r(rule)
 LEFT JOIN alerts a ON a.rule = r.rule
                   AND a.event_time > now() - make_interval(mins => %(minutes)s)
 GROUP BY r.rule ORDER BY alerts DESC, r.rule
@@ -67,7 +67,7 @@ GROUP BY 1 ORDER BY alerts DESC, city
 LATENCY_SQL = """
 SELECT avg(s)::float8, (percentile_cont(0.95) WITHIN GROUP (ORDER BY s))::float8
 FROM (SELECT extract(epoch FROM created_at - event_time) AS s FROM alerts
-      WHERE event_time > now() - make_interval(mins => %(minutes)s)) x
+      WHERE event_time > now() - make_interval(mins => %(minutes)s) AND rule <> 'ML_ANOMALY') x
 """
 
 
@@ -97,6 +97,14 @@ def explain(rule: str, d: dict) -> str:
             return f"{d['ratio']:.0f}x the usual ₹{d['median_amount']:,.0f}"
         if rule == "IMPOSSIBLE_TRAVEL":
             return f"{d['from_city']} to {d['to_city']}, {d['km']:,.0f} km in {d['minutes']:.1f} min"
+        if rule == "ML_ANOMALY":
+            signs = [f"{d['ratio']:.1f}x the usual amount"]
+            if d["km_from_usual"]:
+                signs.append(f"{d['km_from_usual']:,.0f} km from the usual city")
+            if d["payments_last_min"] > 1:
+                signs.append(f"{d['payments_last_min']} payments in 1 min")
+            signs += [s for k, s in (("new_device", "new device"), ("new_payee", "new payee")) if d[k]]
+            return ", ".join(signs)
     except (KeyError, TypeError, ValueError):
         pass
     return str(d)
@@ -117,7 +125,8 @@ def last_payment_age(cur):
 
 
 def quality(cur, minutes: int) -> dict:
-    """Precision, recall and latency: per rule, and overall."""
+    """Precision, recall and latency: per rule, and overall for the three rules. The
+    model is left out of the overall numbers: it looks for the same fraud again."""
     cur.execute(SCORE_SQL, {"minutes": minutes})
     rules = []
     for rule, alerts, true_alerts, cases, caught, avg_s, p95_s in cur.fetchall():
@@ -126,7 +135,7 @@ def quality(cur, minutes: int) -> dict:
                       "precision": ratio(true_alerts, alerts), "recall": ratio(caught, cases),
                       "avg_s": None if avg_s is None else float(avg_s),
                       "p95_s": None if p95_s is None else float(p95_s)})
-    total = {k: sum(r[k] for r in rules) for k in ("alerts", "true_alerts", "cases", "caught")}
+    total = {k: sum(r[k] for r in rules if r["rule"] != "ML_ANOMALY") for k in ("alerts", "true_alerts", "cases", "caught")}
     cur.execute(LATENCY_SQL, {"minutes": minutes})
     avg_s, p95_s = cur.fetchone()
     total.update(precision=ratio(total["true_alerts"], total["alerts"]),

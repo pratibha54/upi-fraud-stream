@@ -39,8 +39,8 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 
 -- One row per alert. alert_key makes every write idempotent, so a replayed
 -- micro-batch updates its own rows instead of adding new ones:
---   AMOUNT_SPIKE, IMPOSSIBLE_TRAVEL  '<rule>:<txn_id>'
---   VELOCITY                         'VELOCITY:<user_id>:<window_start>'
+--   AMOUNT_SPIKE, IMPOSSIBLE_TRAVEL, ML_ANOMALY  '<rule>:<txn_id>'
+--   VELOCITY                                     'VELOCITY:<user_id>:<window_start>'
 -- txn_id has no foreign key: the velocity and travel queries run separately
 -- from the query that writes `transactions`, so an alert can arrive first.
 CREATE TABLE IF NOT EXISTS alerts (
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     alert_key     TEXT        NOT NULL UNIQUE,
     txn_id        TEXT,                          -- the transaction that triggered it
     user_id       TEXT        NOT NULL,
-    rule          TEXT        NOT NULL CHECK (rule IN ('VELOCITY', 'AMOUNT_SPIKE', 'IMPOSSIBLE_TRAVEL')),
+    rule          TEXT        NOT NULL CHECK (rule IN ('VELOCITY', 'AMOUNT_SPIKE', 'IMPOSSIBLE_TRAVEL', 'ML_ANOMALY')),
     severity      TEXT        NOT NULL CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH')),
     risk_score    NUMERIC(4, 3) NOT NULL CHECK (risk_score BETWEEN 0 AND 1),
     details       JSONB,

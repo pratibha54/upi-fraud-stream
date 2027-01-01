@@ -78,3 +78,16 @@ def test_bursts_are_many_payments_within_a_minute():
     for times in by_user.values():
         assert len(times) >= 6
         assert times[5] - times[0] <= 60  # first 6 of the burst in under a minute
+
+
+def test_backfill_sends_past_payments_without_waiting(capsys):
+    import json
+    from datetime import datetime, timezone
+
+    from generator.producer import main
+    main(["--dry-run", "-n", "50", "--users", "20", "--backfill-minutes", "60", "--seed", "1"])
+    times = [datetime.fromisoformat(json.loads(line)["timestamp"])
+             for line in capsys.readouterr().out.splitlines()]
+    age = [(datetime.now(timezone.utc) - t).total_seconds() for t in times]
+    assert len(times) == 50 and times == sorted(times)
+    assert 3500 < min(age) and max(age) < 3700

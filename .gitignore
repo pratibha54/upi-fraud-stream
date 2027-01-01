@@ -9,4 +9,5 @@ checkpoints/
 metastore_db/
 derby.log
 *.log
+ml/models/
 .ipynb_checkpoints/

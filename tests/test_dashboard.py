@@ -85,9 +85,20 @@ def test_quality(scenario):
     assert o["avg_s"] == pytest.approx(4) and 4 < o["p95_s"] <= 6
 
 
+def test_model_is_scored_on_all_fraud_but_kept_out_of_the_overall(scenario):
+    before = Q.quality(scenario, 60)["overall"]
+    alert(scenario, "ML_ANOMALY", "b3", 297, 3)                  # one payment of the burst
+    alert(scenario, "ML_ANOMALY", "t1", 100, 3, user="U4")       # the travel the rule missed
+    alert(scenario, "ML_ANOMALY", "ok1", 400, 3, user="U9")      # a false alarm
+    q = Q.quality(scenario, 60)
+    ml = next(r for r in q["rules"] if r["rule"] == "ML_ANOMALY")
+    assert (ml["true_alerts"], ml["alerts"], ml["caught"], ml["cases"]) == (2, 3, 2, 4)
+    assert q["overall"] == before
+
+
 def test_counts_by_rule_and_city(scenario):
     assert {r["rule"]: r["alerts"] for r in Q.alerts_by_rule(scenario, 60)} == {
-        "VELOCITY": 1, "AMOUNT_SPIKE": 2, "IMPOSSIBLE_TRAVEL": 0}
+        "VELOCITY": 1, "AMOUNT_SPIKE": 2, "IMPOSSIBLE_TRAVEL": 0, "ML_ANOMALY": 0}
     assert {r["city"]: r["alerts"] for r in Q.alerts_by_city(scenario, 60)} == {
         "Mumbai": 1, "Delhi": 1, "Pune": 1}
 
@@ -128,4 +139,7 @@ def test_explain():
     assert Q.explain("IMPOSSIBLE_TRAVEL", {"from_city": "Pune", "to_city": "Patna", "km": 1375.2,
                                            "minutes": 2.5}) == "Pune to Patna, 1,375 km in 2.5 min"
     assert Q.explain("AMOUNT_SPIKE", {"ratio": 42.3, "median_amount": 600.0}) == "42x the usual ₹600"
+    assert Q.explain("ML_ANOMALY", {"ratio": 3.2, "km_from_usual": 1150, "payments_last_min": 1,
+                                    "new_device": True, "new_payee": False}
+                     ) == "3.2x the usual amount, 1,150 km from the usual city, new device"
     assert Q.explain("VELOCITY", {}) == "{}"             # unexpected details still show

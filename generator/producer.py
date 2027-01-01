@@ -274,6 +274,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-delay", type=float, default=0.5)
     p.add_argument("-n", "--count", type=int, default=0,
                    help="messages to send; 0 = run until Ctrl+C")
+    p.add_argument("--backfill-minutes", type=int, default=0,
+                   help="first send this much past traffic at once, then go live. Only for "
+                        "an empty stack: a detector that has seen newer payments drops old ones")
     p.add_argument("--seed", type=int, help="make the run repeatable")
     p.add_argument("--dry-run", action="store_true", help="print JSON instead of sending")
     return p.parse_args(argv)
@@ -287,9 +290,11 @@ def main(argv=None) -> None:
         print(f"sending to {args.topic} at {args.bootstrap} (Ctrl+C to stop)",
               file=sys.stderr)
 
+    clock = time.time() - 60 * args.backfill_minutes
     try:
         while args.count == 0 or gen.sent < args.count:
-            txn = gen.next_transaction(time.time())
+            backfilling = clock < time.time()
+            txn = gen.next_transaction(clock if backfilling else time.time())
             if producer:
                 producer.send(args.topic,
                               key=txn["user_id"].encode("utf-8"),
@@ -299,7 +304,11 @@ def main(argv=None) -> None:
                 print(json.dumps(txn))
             if gen.sent % 100 == 0:
                 print(gen.stats(), file=sys.stderr)
-            time.sleep(random.uniform(args.min_delay, args.max_delay))
+            delay = random.uniform(args.min_delay, args.max_delay)
+            if backfilling:
+                clock += delay
+            else:
+                time.sleep(delay)
     except KeyboardInterrupt:
         pass
     finally:
